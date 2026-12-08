@@ -7,6 +7,8 @@ import bg.mechano.auth.web.dto.AuthTokensResponse;
 import bg.mechano.auth.web.dto.LoginRequest;
 import bg.mechano.auth.web.dto.RefreshTokenRequest;
 import bg.mechano.auth.web.dto.RegisterRequest;
+import bg.mechano.auth.web.exception.AuthenticationFailedException;
+import bg.mechano.auth.web.exception.ConflictException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -24,8 +26,7 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final RefreshTokenService refreshTokenService;
-    private final UserProfileProvisioningService
-            userProfileProvisioningService;
+    private final UserProfileProvisioningService userProfileProvisioningService;
 
     @Transactional
     public void register(RegisterRequest request) {
@@ -33,108 +34,59 @@ public class AuthService {
         String username = request.username().trim();
 
         if (userRepository.existsByEmail(email)) {
-            throw new IllegalArgumentException(
-                    "Email already exists."
-            );
+            throw new ConflictException("Email already exists.");
         }
 
         if (userRepository.existsByUsername(username)) {
-            throw new IllegalArgumentException(
-                    "Username already exists."
-            );
+            throw new ConflictException("Username already exists.");
         }
 
         User user = new User();
         user.setEmail(email);
         user.setUsername(username);
-        user.setPasswordHash(
-                passwordEncoder.encode(
-                        request.password()
-                )
-        );
+        user.setPasswordHash(passwordEncoder.encode(request.password()));
         user.setActive(true);
         user.setCreatedAt(LocalDateTime.now());
         user.getRoles().add(Role.ROLE_USER);
 
         user = userRepository.save(user);
 
-        userProfileProvisioningService
-                .createProfileIfMissing(
-                        user.getId()
-                );
+        userProfileProvisioningService.createProfileIfMissing(user.getId());
     }
 
     @Transactional
-    public AuthTokensResponse login(
-            LoginRequest request
-    ) {
-        User user = userRepository
-                .findByUsername(request.username())
-                .orElseThrow(() ->
-                        new IllegalArgumentException(
-                                "Invalid credentials."
-                        )
-                );
+    public AuthTokensResponse login(LoginRequest request) {
+        User user = userRepository.findByUsername(request.username())
+                .orElseThrow(() -> new AuthenticationFailedException("Invalid credentials."));
 
         if (!user.isActive()) {
-            throw new IllegalArgumentException(
-                    "User is inactive."
-            );
+            throw new AuthenticationFailedException("Invalid credentials.");
         }
 
-        if (!passwordEncoder.matches(
-                request.password(),
-                user.getPasswordHash()
-        )) {
-            throw new IllegalArgumentException(
-                    "Invalid credentials."
-            );
+        if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+            throw new AuthenticationFailedException("Invalid credentials.");
         }
 
-        String accessToken =
-                jwtService.generateAccessToken(user);
+        String accessToken = jwtService.generateAccessToken(user);
+        String refreshToken = refreshTokenService.createRefreshToken(user);
 
-        String refreshToken =
-                refreshTokenService
-                        .createRefreshToken(user);
-
-        return createResponse(
-                user,
-                accessToken,
-                refreshToken
-        );
+        return createResponse(user, accessToken, refreshToken);
     }
 
     @Transactional
-    public AuthTokensResponse refresh(
-            RefreshTokenRequest request
-    ) {
+    public AuthTokensResponse refresh(RefreshTokenRequest request) {
         RefreshTokenRotationResult result =
-                refreshTokenService
-                        .rotateRefreshToken(
-                                request.refreshToken()
-                        );
+                refreshTokenService.rotateRefreshToken(request.refreshToken());
 
         User user = result.user();
+        String accessToken = jwtService.generateAccessToken(user);
 
-        String accessToken =
-                jwtService.generateAccessToken(user);
-
-        return createResponse(
-                user,
-                accessToken,
-                result.refreshToken()
-        );
+        return createResponse(user, accessToken, result.refreshToken());
     }
 
     @Transactional
-    public void logout(
-            RefreshTokenRequest request
-    ) {
-        refreshTokenService
-                .revokeRefreshToken(
-                        request.refreshToken()
-                );
+    public void logout(RefreshTokenRequest request) {
+        refreshTokenService.revokeRefreshToken(request.refreshToken());
     }
 
     private AuthTokensResponse createResponse(
@@ -142,13 +94,9 @@ public class AuthService {
             String accessToken,
             String refreshToken
     ) {
-        Set<String> roles =
-                user.getRoles()
-                        .stream()
-                        .map(Enum::name)
-                        .collect(
-                                Collectors.toSet()
-                        );
+        Set<String> roles = user.getRoles().stream()
+                .map(Enum::name)
+                .collect(Collectors.toSet());
 
         return new AuthTokensResponse(
                 accessToken,

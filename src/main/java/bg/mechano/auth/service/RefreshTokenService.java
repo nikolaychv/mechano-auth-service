@@ -3,6 +3,7 @@ package bg.mechano.auth.service;
 import bg.mechano.auth.domain.entity.RefreshToken;
 import bg.mechano.auth.domain.entity.User;
 import bg.mechano.auth.domain.repository.RefreshTokenRepository;
+import bg.mechano.auth.web.exception.AuthenticationFailedException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -32,9 +33,7 @@ public class RefreshTokenService {
         refreshToken.setUser(user);
         refreshToken.setTokenHash(tokenHashService.hash(rawToken));
         refreshToken.setCreatedAt(LocalDateTime.now());
-        refreshToken.setExpiresAt(
-                LocalDateTime.now().plusDays(refreshExpDays)
-        );
+        refreshToken.setExpiresAt(LocalDateTime.now().plusDays(refreshExpDays));
 
         refreshTokenRepository.save(refreshToken);
 
@@ -48,31 +47,32 @@ public class RefreshTokenService {
         RefreshToken existingToken = refreshTokenRepository
                 .findByTokenHashAndRevokedAtIsNull(tokenHash)
                 .orElseThrow(() ->
-                        new IllegalArgumentException("Invalid refresh token.")
+                        new AuthenticationFailedException("Invalid or expired refresh token.")
                 );
 
         if (existingToken.getExpiresAt().isBefore(LocalDateTime.now())) {
             existingToken.setRevokedAt(LocalDateTime.now());
 
-            throw new IllegalArgumentException(
-                    "Refresh token has expired."
+            throw new AuthenticationFailedException(
+                    "Invalid or expired refresh token."
             );
         }
 
         User user = existingToken.getUser();
 
         if (!user.isActive()) {
-            throw new IllegalArgumentException("User is inactive.");
+            existingToken.setRevokedAt(LocalDateTime.now());
+
+            throw new AuthenticationFailedException(
+                    "Invalid or expired refresh token."
+            );
         }
 
         existingToken.setRevokedAt(LocalDateTime.now());
 
         String newRefreshToken = createRefreshToken(user);
 
-        return new RefreshTokenRotationResult(
-                user,
-                newRefreshToken
-        );
+        return new RefreshTokenRotationResult(user, newRefreshToken);
     }
 
     @Transactional
@@ -82,7 +82,7 @@ public class RefreshTokenService {
         RefreshToken refreshToken = refreshTokenRepository
                 .findByTokenHashAndRevokedAtIsNull(tokenHash)
                 .orElseThrow(() ->
-                        new IllegalArgumentException("Invalid refresh token.")
+                        new AuthenticationFailedException("Invalid or expired refresh token.")
                 );
 
         refreshToken.setRevokedAt(LocalDateTime.now());
